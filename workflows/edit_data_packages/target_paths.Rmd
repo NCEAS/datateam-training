@@ -61,7 +61,7 @@ If you don't know the difference between an absolute and relative path, read on.
 
 A path is a location of a file or folder on a computer. There are two types of paths in computing: absolute paths and relative paths.
 
-*Absolute paths* always start with the root of your file system and locates files from there. The absolute path to my example submitter zip is: `/home/jclark/submitter/data/example.zip`. The generic shortcut `~/` is often used to replace the location of your home directory (`/home/username`) to save typing, but your path is still an absolute path if it starts with `~/`. Note that a relative path will **always** start with either `~/` or `/`.
+*Absolute paths* always start with the root of your file system and locates files from there. The absolute path to my example submitter zip is: `/home/jclark/submitter/data/example.zip`. The generic shortcut `~/` is often used to replace the location of your home directory (`/home/username`) to save typing, but your path is still an absolute path if it starts with `~/`. Note that an absolute path will **always** start with either `~/` or `/`.
 
 *Relative paths* start from some location in your file system that is below the root. Relative paths are combined with the path of that location to locate files on your system. R (and some other languages like MATLAB) refer to the location where the relative path starts as our working directory. If our working directory is set to `~/submitter`, the relative path to the zip would be just `data/example.zip`. Note that a relative path will **never** start with either `~/` or `/`.
 ```
@@ -81,6 +81,10 @@ rel_paths <- list.files("~/submitter/data", full.names = FALSE, recursive = TRUE
 Make sure that these paths look correct! They should contain ONLY the files that were unzipped. If you have other scripts or metadata files you might want to rearrange your directories to get the correct paths. The *relative paths* should start with the submitter's directory name. In this example, that submitter's top-level directory is titled `final_image_set`, so they will look like the names below:
 
 `"final_image_set/level1.png"          "final_image_set/photos/level2_1.png" "final_image_set/photos/level2_2.png"`
+
+`list.files()` lists everything under the directory you give it, including your own processing script or the zip file if they are in that directory. It skips hidden files such as `.DS_Store` by default, but not a `__MACOSX/` folder, which you should delete.
+
+If the submitter does not want their top-level directory to appear in the package, point `list.files()` at that directory instead (e.g. `list.files("~/submitter/data/final_image_set", ...)`). The relative paths will then look like `"level1.png"` and `"photos/level2_1.png"`.
 ```
 
 Now for each of these files, we can create a `dataObject` for them and add them to the package using a loop. Before running this, look at the values of your `abs_paths` and `rel_paths` and make sure they look correct based on what you know about both paths and the structure of the directory. Within this loop, we will also create `otherEntities` for each item, just putting in the bare minimum of information that will help us make sure that we know what files are what. If you're more familiar with EML, you can add more information to the `otherEntity` section or even add them in as `dataTables`, `spatialVectors`, or `spatialRasters`, but the main point here is to make sure that the relationships are correct and the files show up on the landing page in a way that makes sense.
@@ -137,11 +141,13 @@ Here is the example code all put together. Make sure you change all of the relev
 url <- "https://arcticdata.io/metacat/d1/mn/v2/object/urn%3Auuid%3A8fee5046-1a8f-4ccc-80f2-70c557a66338"
 pid <- gsub("https://arcticdata.io/metacat/d1/mn/v2/object/", "", url) %>%  gsub("%3A", ":", .)
 
+d1c <- dataone::D1Client("STAGING", "urn:node:mnTestARCTIC") # Setting the Member Node
+
 writeBin(getObject(d1c@mn, pid), "~/submitter/data/example.zip")
 unzip("~/submitter/data/example.zip", exdir = "~/submitter/data")
+file.remove("~/submitter/data/example.zip") # Delete the zip so list.files() does not pick it up
 
 ### Re-uploading contents to data package
-d1c <- dataone::D1Client("STAGING", "urn:node:mnTestARCTIC") # Setting the Member Node
 dp <- getDataPackage(d1c, identifier = resourceMapId, lazyLoad = TRUE, quiet = FALSE) # Gather data package
 
 ##### Gather Metadata EML
@@ -157,7 +163,7 @@ for (i in 1:length(abs_paths)) {
   formatId <- arcticdatautils::guess_format_id(abs_paths[i])
   id <- generateIdentifier(d1c@mn, scheme = "uuid")
   dataObj <- new("DataObject", format = formatId, filename = abs_paths[i], targetPath = rel_paths[i], id = id)
-  dataobj@sysmeta@replicationAllowed <- FALSE  # This is needed to prevent replication for the ADC
+  dataObj@sysmeta@replicationAllowed <- FALSE  # This is needed to prevent replication for the ADC
   dp <- addMember(dp, dataObj, metadataId)
   oes[[i]] <- eml$otherEntity(entityName = rel_paths[i], entityType = formatId, id = id) # Can add entityDescription in this command also
 }
@@ -176,11 +182,17 @@ myAccessRules <- data.frame(subject="CN=arctic-data-admins,DC=dataone,DC=org", p
 packageId <- uploadDataPackage(d1c, dp, public=F, accessRules=myAccessRules, quiet=FALSE)
 ```
 
-One note: if you already have files in your data package you want to keep in your dataset along with the ZIP file contents you're adding, you can run `doc$dataset$otherEntity <- list(doc$dataset$otherEntity, oes)` so that you'll just be adding your new entities instead of replacing the older ones.
+One note: if you already have files in your data package you want to keep in your dataset along with the ZIP file contents you're adding, skip the `doc$dataset$otherEntity <- NULL` line and use `c()` (not `list()`, which nests the existing entities inside a single list item) so that you'll just be adding your new entities instead of replacing the older ones. If the package has only one existing otherEntity, `read_eml` returns it as a named list, so wrap it first:
+
+```{r, eval = FALSE}
+existing <- doc$dataset$otherEntity
+if (!is.null(names(existing))) existing <- list(existing) # A single entity becomes a list of one
+doc$dataset$otherEntity <- c(existing, oes)
+```
 
 ### Data packages with multiple ZIP files
 
-If there are multiple data packages, you will just need to make sure that all the zip files are unzipped in the same directory, and that the `list.files` command is pointed to that directory. The loop will then run through all the files in all the unzipped folders and add them to the data package with their relative paths. Just make sure to check your work carefully, and make sure the paths look correct before you upload the package.
+If there are multiple ZIP files, you will just need to make sure that all the zip files are unzipped in the same directory, and that the `list.files` command is pointed to that directory. The loop will then run through all the files in all the unzipped folders and add them to the data package with their relative paths. Just make sure to check your work carefully, and make sure the paths look correct before you upload the package.
 
 ### Adjusting the folder hierarchy of files already in the data package
 
